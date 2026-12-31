@@ -55,6 +55,9 @@ local status = {
   homeSet = false,
   homeTimerStart = 0,
   homeTimerRunning = false,
+  armed = nil, -- nil until a valid arm status is received
+  armStatusSeen = false, -- true once the model reported "disarmed"
+  homePending = false, -- armed, waiting for a valid position
   avgSpeed = {
     lastSampleTime = nil,
     avgTravelDist = 0,
@@ -632,6 +635,9 @@ local function reset()
   status.lastLat = nil
   status.lastLon = nil
   status.homeSet = false
+  status.armed = nil
+  status.armStatusSeen = false
+  status.homePending = false
   status.avgSpeed.lastSampleTime = 0
   status.avgSpeed.avgTravelDist = 0
   status.avgSpeed.avgTravelTime = 0
@@ -680,6 +686,10 @@ end
 
 
 function task4HzUpdateHome(widget, now)
+  -- home is set on arming if the model reports its arm status
+  if status.armStatusSeen then
+    return
+  end
   if telemetry.lat == nil then
     return
   end
@@ -723,6 +733,43 @@ local function resetHome()
   status.avgSpeed.value = 0
 end
 
+
+-----------------------------------------------------------------
+-- arm status from the CRSF flight mode sensor "FM"
+-- returns true: armed, false: disarmed, nil: unknown
+-- INAV sends OK, WAIT or !ERR when disarmed, Betaflight appends
+-- one of *, ! or ? to the flight mode, ArduPilot (optional) a *
+-----------------------------------------------------------------
+local function getArmStatus()
+  local fm = getValue("FM")
+  -- !FS! can be sent armed or disarmed
+  if type(fm) ~= "string" or fm == "" or fm == "!FS!" then
+    return nil
+  end
+  if fm == "OK" or fm == "WAIT" or fm == "!ERR" or string.find(fm, "[%*!%?]$") ~= nil then
+    return false
+  end
+  return true
+end
+
+local function taskArmStatus(widget, now)
+  local armed = getArmStatus()
+  if armed == false then
+    status.armStatusSeen = true
+    status.homePending = false
+  elseif armed == true and status.armed == false then
+    -- only an observed disarmed -> armed transition sets home
+    status.homePending = true
+  end
+  if armed ~= nil then
+    status.armed = armed
+  end
+  -- without a position at arming time wait for the first valid one
+  if status.homePending and telemetry.lat ~= nil and telemetry.lon ~= nil and not (telemetry.lat == 0 and telemetry.lon == 0) then
+    resetHome()
+    status.homePending = false
+  end
+end
 
 local function task2Hz(widget, now)
   -- frametype and model name
@@ -820,6 +867,7 @@ end
 local tasks = {
   {0, 20,   task5HzA},
   {0, 20,   task5HzB},
+  {0, 20,   taskArmStatus},
   {0, 30,   task4HzUpdateHome},
   {0, 30,   task4HzUpdateAttitude},
   {0, 50,   task2Hz},

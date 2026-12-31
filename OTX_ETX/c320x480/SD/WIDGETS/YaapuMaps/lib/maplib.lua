@@ -532,14 +532,16 @@ function mapLib.drawMap(widget, x, y, w, h, level, tiles_x, tiles_y)
     lcd.setColor(CUSTOM_COLOR,utils.colors.white)
     lcd.drawText(minX+40+3,minY+3,string.format("%d%s",telemetry.yaw,utils.degSymbol),CUSTOM_COLOR)
     lcd.drawText(maxX-140+3,minY+3,status.avgSpeed.value*conf.horSpeedMultiplier >=10 and string.format("%.0f%s",status.avgSpeed.value*conf.horSpeedMultiplier, conf.horSpeedLabel) or string.format("%.01f%s",status.avgSpeed.value*conf.horSpeedMultiplier, conf.horSpeedLabel) ,CUSTOM_COLOR)
-    lcd.drawText(minX+40+3,minY+20,string.format("%.0f%s",telemetry.homeDist*unitScale, unitLabel),CUSTOM_COLOR)
+    lcd.drawText(minX+40+3,minY+20,telemetry.homeLat ~= nil and string.format("%.0f%s",telemetry.homeDist*unitScale, unitLabel) or "---",CUSTOM_COLOR)
     lcd.drawText(maxX-140+3,minY+20,string.format("%.01f%s",status.avgSpeed.travelDist*unitLongScale, unitLongLabel),CUSTOM_COLOR)
     
     -- home
-    lcd.setColor(CUSTOM_COLOR,utils.colors.yellow)
-    libs.drawLib.drawRArrow(maxX-35,maxY-60,1.5*22,math.floor(telemetry.homeAngle - telemetry.yaw),CUSTOM_COLOR)
-    lcd.setColor(CUSTOM_COLOR,utils.colors.black)
-    libs.drawLib.drawRArrow(maxX-35,maxY-60,1.7*22,math.floor(telemetry.homeAngle - telemetry.yaw),CUSTOM_COLOR)
+    if telemetry.homeLat ~= nil and telemetry.homeLon ~= nil then
+      lcd.setColor(CUSTOM_COLOR,utils.colors.yellow)
+      libs.drawLib.drawRArrow(maxX-35,maxY-60,1.5*22,math.floor(telemetry.homeAngle - telemetry.yaw),CUSTOM_COLOR)
+      lcd.setColor(CUSTOM_COLOR,utils.colors.black)
+      libs.drawLib.drawRArrow(maxX-35,maxY-60,1.7*22,math.floor(telemetry.homeAngle - telemetry.yaw),CUSTOM_COLOR)
+    end
   end
 
 end

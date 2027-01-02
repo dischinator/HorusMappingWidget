@@ -31,7 +31,6 @@ cmp OTX_ETX/c480x272/$W/menu.lua "OTX_ETX/c480x272/SD/SCRIPTS/TOOLS/YaapuMaps Co
 - The landscape variants (`c480x272`, `c480x320`, `c320x240`, `c800x480`) differ only in coordinates, fonts, grid size and visible menu rows. `main.lua`, `maplib.lua` and `drawlib.lua` are identical between `c480x272` and `c480x320`.
 - Tile size is hardcoded as a literal throughout each `maplib.lua`: 100 px, but 80 in `c320x240` and 140 in `c800x480`. The tile images are always 100x100; that number is also passed as the scale percentage to `lcd.drawBitmap`.
 - `c320x480` (portrait) differs structurally: a top panel (`TBE`) instead of the right panel (`SBE`), touch buttons in the menu, and `lcd.drawHudRectangle` for the horizon.
-- **`c320x480/.../main.lua` currently contains debug code**: `getRSSI()` is stubbed to return 88, `task5HzB` does not read the GPS sensor, `backgroundTasks` calls `replayLog()` (reads `/logs/replay.plog`) instead of polling telemetry, and there are `luaDebug` prints. Do not copy these parts to other variants or use this file as the reference.
 
 The version string is hardcoded in `menu.lua`, the Config tool and twice in `lib/drawlib.lua`, in every variant.
 

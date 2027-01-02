@@ -9,10 +9,6 @@ local unitLabel = getGeneralSettings().imperial == 0 and "m" or "ft"
 local unitLongScale = getGeneralSettings().imperial == 0 and 1/1000 or 1/1609.34
 local unitLongLabel = getGeneralSettings().imperial == 0 and "km" or "mi"
 
-local replaylog = nil
-local function getRSSI()
-  return 88
-end
 
 local currentModel = nil
 
@@ -223,7 +219,6 @@ local function loadConfig()
   -- load menu library
   menuLib = utils.doLibrary("../menu")
   menuLib.loadConfig(conf)
-  menuLib.compileLayouts()
   -- unload libraries
   utils.clearTable(menuLib)
   utils.clearTable(layout)
@@ -491,63 +486,8 @@ local function processTelemetry(appId, value, now)
   else
     telemetry.yaw = getValue(conf.headingSensor) * conf.headingSensorUnitScale
   end
-  if appId == 0x5006 then -- ROLLPITCH
-    -- roll [0,1800] ==> [-180,180]
-    telemetry.roll = (math.min(bit32.extract(value,0,11),1800) - 900) * 0.2
-    -- pitch [0,900] ==> [-90,90]
-    telemetry.pitch = (math.min(bit32.extract(value,11,10),900) - 450) * 0.2
-  elseif appId == 0x5005 then -- VELANDYAW
-    telemetry.yaw = bit32.extract(value,17,11) * 0.2
-  elseif appId == 0x800 then
-    local gpsData = bit32.band(value,0x3fffffff)
-    if bit32.band(value, bit32.lshift(1,30)) == bit32.lshift(1,30) then
-      gpsData = -gpsData
-    end
-    gpsData = (gpsData * 5) / 3
-    if bit32.band(value, bit32.lshift(1,31)) == bit32.lshift(1,31) then
-      telemetry.lon = gpsData*0.000001
-    else
-      telemetry.lat = gpsData*0.000001
-    end
-  end
 end
 
-local index = 0
-
-local function readLine(file)
-	local line = io.read(file, 23)
-  line = string.gsub(line,"\n", "")
-  if line ~= nil then
-    return line
-	end
-  return nil
-end
-
-local function replayLog()
-  status.noTelemetryData = 0
-  if replaylog == nil then
-    return
-  end
-  for i=1,10
-  do
-    local line = readLine(replaylog)
-    -- assume we reached EOF so close and reopen
-    if #line == 0 then
-      io.close(replaylog)
-      replaylog = io.open("/logs/replay.plog","r")
-      -- skip header
-      line = readLine(replaylog)
-    end
-    --print("luaDebug: log:", line)
-    local id, time, prim , data = string.match(line, "(.*);(.*);(.*);(.*)")
-    --if tonumber(prim) == 0x800 then
-      --print("luaDebug: log:", id, time, string.format("0x%04X",tonumber(prim)), string.format("0x%08X",tonumber(data)))
-      processTelemetry(tonumber(prim), tonumber(data), getTime())
-    --end
-    -- no telemetry dialog only shown once
-    status.hideNoTelemetry = true
-  end
-end
 
 local function telemetryEnabled(widget)
 --[[
@@ -698,6 +638,20 @@ end
 local RAD2DEG = 57.296
 
 local function task5HzB(widget, now)
+  -- update gps telemetry data
+  local gpsdata = nil
+  if conf.gpsSource == 1 then
+    gpsData = getValue("GPS")
+  else
+    if widget.options["GPS Source"] ~= nil then
+      gpsData = getValue(widget.options["GPS Source"])
+    end
+  end
+
+  if type(gpsData) == "table" and gpsData.lat ~= nil and gpsData.lon ~= nil then
+    telemetry.lat = gpsData.lat
+    telemetry.lon = gpsData.lon
+  end
   -- cog
   utils.updateCog()
 end
@@ -926,21 +880,17 @@ end
 
 local function task4HzUpdateAttitude(widget, now)
   if conf.enableHud == true then
-    print("luaDebug: PITCH source id", widget.options["PITCH Source"])
-    print("luaDebug: ROLL source id", widget.options["ROLL Source"])
 
     if widget.options["ROLL Source"] ~= nil then
       local sensorInfo = getFieldInfo(widget.options["ROLL Source"])
       local attitudeScale = sensorInfo == nil and 1 or (sensorInfo.unit == 21 and RAD2DEG or 1)
       telemetry.roll = attitudeScale* getValue(widget.options["ROLL Source"])
-      print("luaDebug: ROLL:", getValue(widget.options["ROLL Source"]), telemetry.roll, getFieldInfo(widget.options["ROLL Source"]) == nil and "nil" or getFieldInfo(widget.options["ROLL Source"]).unit, attitudeScale)
     end
   
     if widget.options["PITCH Source"] ~= nil then
       local sensorInfo = getFieldInfo(widget.options["PITCH Source"])
       local attitudeScale = sensorInfo == nil and 1 or (sensorInfo.unit == 21 and RAD2DEG or 1)
       telemetry.pitch = attitudeScale * getValue(widget.options["PITCH Source"])
-      print("luaDebug: PITCH:", getValue(widget.options["PITCH Source"]), telemetry.pitch, getFieldInfo(widget.options["PITCH Source"]) == nil and "nil" or getFieldInfo(widget.options["PITCH Source"]).unit,attitudeScale)
     end
   end
 end
@@ -1000,7 +950,7 @@ end
 --------------------------------------------------------------------------------
 local function backgroundTasks(widget)
   local now = getTime()
-  replayLog()
+  processTelemetry(nil, nil, now)
 
   utils.runScheduler(widget, tasks)
 
@@ -1013,11 +963,7 @@ local function backgroundTasks(widget)
 end
 
 local function init()
-  replaylog = io.open("/logs/replay.plog","r")
 
-  loadScript("/WIDGETS/YaapuMaps/menu.lua","c")
-  loadScript(libBasePath.."layout.lua","c")
-  loadScript(libBasePath..drawLibFile..".lua","c")
 
 -- load configuration at boot and only refresh if GV(8,8) = 1
   loadConfig()

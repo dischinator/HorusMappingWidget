@@ -51,6 +51,17 @@ local status = {
   homeSet = false,
   homeTimerStart = 0,
   homeTimerRunning = false,
+  armed = nil, -- nil until a valid arm status is received
+  armStatusSeen = false, -- true once the model reported "disarmed"
+  homePending = false, -- armed, waiting for a valid position
+  homePendingStart = 0,
+  disarmTime = nil, -- time of the last armed -> disarmed transition
+  lastDisarmedTime = 0, -- last time "disarmed" was received
+  armStatusLostTime = 0, -- last time without a known arm status
+  disarmedLat = nil, -- last valid position while disarmed
+  disarmedLon = nil,
+  disarmedPosTime = 0,
+  homeManual = false, -- home set by the reset channel since the last disarm
   avgSpeed = {
     lastSampleTime = nil,
     avgTravelDist = 0,
@@ -572,6 +583,19 @@ local function reset()
   status.lastLat = nil
   status.lastLon = nil
   status.homeSet = false
+  status.homeTimerRunning = false
+  status.homeTimerStart = 0
+  status.armed = nil
+  status.armStatusSeen = false
+  status.homePending = false
+  status.homePendingStart = 0
+  status.disarmTime = nil
+  status.lastDisarmedTime = 0
+  status.armStatusLostTime = getTime()
+  status.disarmedLat = nil
+  status.disarmedLon = nil
+  status.disarmedPosTime = 0
+  status.homeManual = false
   status.avgSpeed.lastSampleTime = 0
   status.avgSpeed.avgTravelDist = 0
   status.avgSpeed.avgTravelTime = 0
@@ -634,6 +658,10 @@ end
 
 
 function task4HzUpdateHome(widget, now)
+  -- home is set on arming if the model reports its arm status
+  if status.armStatusSeen then
+    return
+  end
   if telemetry.lat == nil then
     return
   end
@@ -665,9 +693,10 @@ function task4HzUpdateHome(widget, now)
   end
 end
 
-local function resetHome()
-  telemetry.homeLat = telemetry.lat
-  telemetry.homeLon = telemetry.lon
+-- defaults to the current position
+local function resetHome(lat, lon)
+  telemetry.homeLat = lat or telemetry.lat
+  telemetry.homeLon = lon or telemetry.lon
   status.homeSet = true
   status.homeTimerRunning = false
   status.homeTimerStart = 0
@@ -677,6 +706,118 @@ local function resetHome()
   status.avgSpeed.value = 0
 end
 
+
+-----------------------------------------------------------------
+-- arm status from the CRSF flight mode sensor "FM"
+-- returns true: armed, false: disarmed, nil: unknown
+-- INAV sends OK, WAIT or !ERR when disarmed, Betaflight appends
+-- one of *, ! or ? to the flight mode, ArduPilot (optional) a *
+-- Rotorflight is inverted: it appends * when armed, else a space
+-----------------------------------------------------------------
+local rotorflightModes = {
+  ["DISABLED"] = true,
+  ["DISARMED"] = true,
+  ["GPS-WAIT"] = true,
+  ["FAILSAFE"] = true,
+  ["GPS-RESCUE"] = true,
+  ["RESCUE"] = true,
+  ["HORIZON"] = true,
+  ["ANGLE"] = true,
+  ["NORMAL"] = true,
+}
+
+local function getArmStatus()
+  local fm = getValue("FM")
+  -- !FS! can be sent armed or disarmed
+  if type(fm) ~= "string" or fm == "" or fm == "!FS!" then
+    return nil
+  end
+  local name = string.gsub(fm, "[%* ]$", "")
+  if rotorflightModes[name] then
+    return string.sub(fm, -1) == "*"
+  end
+  if fm == "OK" or fm == "WAIT" or fm == "!ERR" or string.find(fm, "[%*!%?]$") ~= nil then
+    return false
+  end
+  return true
+end
+
+-- without a fix the flight controller can send 0/0 or an old position
+local function hasValidPosition()
+  if telemetry.lat == nil or telemetry.lon == nil or (telemetry.lat == 0 and telemetry.lon == 0) then
+    return false
+  end
+  if getFieldInfo("Sats") ~= nil then
+    local sats = getValue("Sats")
+    return type(sats) == "number" and sats >= 5
+  end
+  return true
+end
+
+local function clearHome()
+  telemetry.homeLat = nil
+  telemetry.homeLon = nil
+  telemetry.homeDist = 0
+  telemetry.homeAngle = -1
+  status.homeSet = false
+end
+
+local function taskArmStatus(widget, now)
+  local armed = getArmStatus()
+  if armed == nil then
+    status.armStatusLostTime = now
+  elseif armed == false then
+    status.armStatusSeen = true
+    status.homePending = false
+    if status.armed == true then
+      status.disarmTime = now
+      status.lastDisarmedTime = now
+      status.homeManual = false
+    end
+    -- after a telemetry loss the radio first repeats the old flight mode,
+    -- trust "disarmed" only if it lasts (the very first one cannot be old)
+    if status.lastDisarmedTime == 0 or now - status.armStatusLostTime > 300 then
+      status.lastDisarmedTime = now
+      if hasValidPosition() then
+        status.disarmedLat = telemetry.lat
+        status.disarmedLon = telemetry.lon
+        status.disarmedPosTime = now
+      end
+    end
+  elseif status.armed == false then
+    if status.disarmTime ~= nil and status.lastDisarmedTime - status.disarmTime <= 500 then
+      -- short (accidental) disarm, might be in flight: keep home,
+      -- without home only the time left from the previous arming counts
+      status.homePending = telemetry.homeLat == nil
+    elseif status.disarmedLat ~= nil and status.lastDisarmedTime - status.disarmedPosTime <= 500 then
+      -- the model was here before arming, even if arming itself was missed
+      resetHome(status.disarmedLat, status.disarmedLon)
+      status.homeManual = false
+    else
+      -- no position: drop the home of the previous flight
+      if not status.homeManual then
+        clearHome()
+      end
+      -- if arming was missed the model might already be flying
+      status.homePending = now - status.lastDisarmedTime <= 500
+      status.homePendingStart = now
+    end
+  end
+  if armed ~= nil then
+    status.armed = armed
+  end
+  -- without a position at arming time wait up to 5s for a valid one,
+  -- later the model is probably no longer at the takeoff location
+  if status.homePending then
+    if now - status.homePendingStart > 500 then
+      status.homePending = false
+    elseif hasValidPosition() then
+      resetHome()
+      status.homePending = false
+      status.homeManual = false
+    end
+  end
+end
 
 local function task2Hz(widget, now)
   -- frametype and model name
@@ -770,6 +911,7 @@ end
 local tasks = {
   {0, 20,   task5HzA},
   {0, 20,   task5HzB},
+  {0, 20,   taskArmStatus},
   {0, 30,   task4HzUpdateHome},
   {0, 30,   task4HzUpdateAttitude},
   {0, 50,   task2Hz},
@@ -950,6 +1092,7 @@ function utils.checkHomeResetChannel(widget)
   if conf.homeResetChannelId > -1 then
     if chValue > 600 then
       resetHome()
+      status.homeManual = true
     end
   end
 end
